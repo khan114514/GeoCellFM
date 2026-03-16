@@ -1,5 +1,6 @@
 results
 datasets
+run_logs
 
 # mac
 .DS_Store
@@ -46,3 +47,4 @@ __pycache__/
 
 # other
 .vscode
+*.log

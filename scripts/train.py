@@ -44,6 +44,9 @@ def main(argv):
     if config.model.name == "cellot":
         train = cellot.train.train_cellot
 
+    elif config.model.name == "cfm":
+        train = cellot.train.train_cfm
+
     elif config.model.name == "scgen" or config.model.name == "cae":
         train = cellot.train.train_auto_encoder
 

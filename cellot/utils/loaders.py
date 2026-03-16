@@ -21,6 +21,9 @@ def load_model(config, restore=None, **kwargs):
     if name == "cellot":
         loadfxn = cellot.models.load_cellot_model
 
+    elif name == "cfm":
+        loadfxn = cellot.models.load_cfm_model
+
     elif name == "scgen":
         loadfxn = cellot.models.load_autoencoder_model
 

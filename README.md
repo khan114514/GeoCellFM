@@ -1,66 +1,73 @@
-# [Learning Single-Cell Perturbation Responses using Neural Optimal Transport](https://www.nature.com/articles/s41592-023-01969-x)
+# GeoCellFM
 
-**Authors**: Charlotte Bunne\*, Stefan G. Stark\*, Gabriele Gut\*, Jacobo Sarabia Del Castillo, Mitch Levesque, Kjong-Van Lehmann, Lucas Pelkmans, Andreas Krause, Gunnar Rätsch
+Geometry-aware conditional flow matching for unpaired single-cell perturbation prediction.
 
-The Nature Method publication is available [**here**](https://www.nature.com/articles/s41592-023-01969-x).
+This repository is a code-only open-source release of the `GeoCellFM` work built on top of the official [`CellOT`](https://github.com/bunnech/cellot) codebase. It keeps the original `CellOT` implementation and adds a conditional flow-matching pipeline with:
+
+- chart-aware conditional bases
+- soft tangent-space dynamics
+- multi-scale gated vector fields
+- OT vs random coupling ablations
+- grouped OOD evaluation and trajectory visualization utilities
 
 <p align='center'><img src='assets/overview.png' alt='Overview.' width='100%'> </p>
 
-Understanding and predicting molecular responses in single cells upon chemical, genetic, or mechanical perturbations is a core question in biology. Obtaining single-cell measurements typically requires the cells to be destroyed. This makes learning heterogeneous perturbation responses challenging as we only observe *unpaired* distributions of perturbed or non-perturbed cells. Here we leverage the theory of optimal transport and the recent advent of convex neural architectures to present `CellOT`, a framework for learning the response of individual  cells to a given perturbation by coupling these unpaired distributions. We achieve this alignment with a learned transport map that allows us to infer the treatment responses of unseen untreated cells. `CellOT` outperforms current methods at predicting single-cell drug responses, as profiled by scRNA-seq and a multiplexed protein imaging technology.
+## Scope
 
-This repository contains the `CellOT` method and evaluation scripts to reproduce the results of experiments on predicting single-cell drug responses, as profiled by scRNA-seq and a multiplexed protein imaging technology. Further, we provide experiments on `CellOT`'s generalization performance to unseen settings by (a) predicting the scRNA-seq responses of holdout lupus patients exposed to IFN-beta, and (b) modeling the hematopoietic developmental trajectories of different subpopulations.
+This repository intentionally publishes code only.
+
+- Included: model code, configs, training scripts, evaluation scripts, plotting utilities
+- Excluded: datasets, checkpoints, generated results, local run logs
 
 ## Installation
 
-To setup the corresponding `conda` environment run:
-```
-conda create --name cellot python=3.9.5
-conda activate cellot
-
-conda update -n base -c defaults conda
+```bash
+conda create --name geocellfm python=3.9.5
+conda activate geocellfm
 pip install --upgrade pip
-```
-Install requirements and dependencies via:
-```
 pip install -r requirements.txt
-```
-To install `CellOT` run:
-```
 python setup.py develop
 ```
-Package requirements and dependencies are listed in `requirements.txt`. Installation takes < 5 minutes and has been tested on Linux (CentOS Linux release 7.9.2009), macOS (Version 12.4, with Apple M1 Pro and Version 11.3, with 2.6 GHz Intel Core i7). 
 
-## Datasets
-You can download the preprocessed data [here](https://www.research-collection.ethz.ch/handle/20.500.11850/609681).
+## Main Components
 
-## Experiments
-After downloading the dataset, the CellOT model can be trained via the `scripts/train.py` script. For example, we can train CellOT on 4i data to predict perturbation effects of Cisplatin:
-```
-python ./scripts/train.py --outdir ./results/4i/drug-cisplatin/model-cellot --config ./configs/tasks/4i.yaml --config ./configs/models/cellot.yaml --config.data.target cisplatin
-```
-All scripts to reproduce the experiments in the i.i.d. (independent-and-identically-distributed), o.o.s. (out-of-sample), and o.o.d. (out-of-distribution) setting can be found in `scripts/submit`. More details on the method and experiments can be found in the [paper](https://www.nature.com/articles/s41592-023-01969-x).
+- Original `CellOT` optimal transport baseline
+- Minimal `CFM` pipeline described in [README_minimal_cfm.md](README_minimal_cfm.md)
+- Norman and sci-Plex training scripts in `scripts/`
+- Evaluation aggregation in `scripts/evaluate_results.py`
+- Trajectory and biology-facing visualization scripts in `scripts/plot_trajectory_pca.py` and `scripts/plot_biology_case_study.py`
 
-The training of CellOT on 4i data takes around 3 hours on CPU. Once trained, the model can be evaluated via:
-```
-python ./scripts/evaluate.py --outdir ./results/4i/drug-cisplatin/model-cellot --setting iid --where data_space
-```
-The user can hereby choose if the model is evaluated in the `iid` or `ood` setting, and if the metrics are considered in the data or latent space (via the flag `where`). Please note that for 4i data, no o.o.s. or o.o.d. task exists and no embedding is necessary (i.e., evaluation in `data_space`).
+## Quick Start
 
-## Citation
+Train one GeoCellFM experiment:
 
-In case you found our work useful, please consider citing us:
-```
-@article{bunne2023learning,
-  title={Learning single-cell perturbation responses using neural optimal transport},
-  author={Bunne, Charlotte and Stark, Stefan G and Gut, Gabriele and Del Castillo, Jacobo Sarabia and Levesque, Mitch and Lehmann, Kjong-Van and Pelkmans, Lucas and Krause, Andreas and R{\"a}tsch, Gunnar},
-  journal={Nature Methods},
-  volume={20},
-  number={11},
-  pages={1759--1768},
-  year={2023},
-  publisher={Nature Publishing Group US New York}
-}
+```bash
+python scripts/train_experiment.py \
+  --config configs/minimal/norman_v5.yaml \
+  --outdir results/minimal/norman/v5 \
+  --config.data.path /absolute/path/to/log1p-hvg-top1k.h5ad
 ```
 
-## Contact
-In case you have questions, please contact us via the Github Issues.
+Aggregate evaluation results:
+
+```bash
+python scripts/evaluate_results.py \
+  --run_dir results/minimal/norman/v0 \
+  --run_dir results/minimal/norman/v5 \
+  --split ood \
+  --results_dir results/tables \
+  --table_prefix norman_ood_results
+```
+
+## Base Project Attribution
+
+This repository contains code derived from the original `CellOT` project:
+
+- Paper: [Learning Single-Cell Perturbation Responses using Neural Optimal Transport](https://www.nature.com/articles/s41592-023-01969-x)
+- Original repository: https://github.com/bunnech/cellot
+
+Please cite the original `CellOT` paper when using the OT baseline or derived components from that codebase.
+
+## License
+
+This repository is released under the BSD 3-Clause License. See [LICENSE](LICENSE).

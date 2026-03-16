@@ -11,6 +11,8 @@ from cellot.utils.loaders import load
 from cellot.models.cellot import compute_loss_f, compute_loss_g, compute_w2_distance
 from cellot.train.summary import Logger
 from cellot.data.utils import cast_loader_to_iterator
+from cellot.utils.helpers import flat_dict
+from cellot.utils.profiling import TrainingProfiler, write_profile_summary
 from cellot.models.ae import compute_scgen_shift
 from tqdm import trange
 
@@ -41,6 +43,13 @@ def load_item_from_save(path, key, default):
     return ckpt[key]
 
 
+def resolve_device(config):
+    requested = config.training.get("device", None)
+    if requested is not None:
+        return torch.device(requested)
+    return torch.device("cpu")
+
+
 def train_cellot(outdir, config):
     def state_dict(f, g, opts, **kwargs):
         state = {
@@ -54,8 +63,8 @@ def train_cellot(outdir, config):
         return state
 
     def evaluate():
-        target = next(iterator_test_target)
-        source = next(iterator_test_source)
+        target = next(iterator_test_target).to(device)
+        source = next(iterator_test_source).to(device)
         source.requires_grad_(True)
         transport = g.transport(source)
 
@@ -65,7 +74,7 @@ def train_cellot(outdir, config):
             fl = compute_loss_f(f, g, source, target, transport).mean()
             dist = compute_w2_distance(f, g, source, target, transport)
             mmd = losses.compute_scalar_mmd(
-                target.detach().numpy(), transport.detach().numpy()
+                target.detach().cpu().numpy(), transport.detach().cpu().numpy()
             )
 
         # log to logger object
@@ -83,9 +92,21 @@ def train_cellot(outdir, config):
 
     logger = Logger(outdir / "cache/scalars")
     cachedir = outdir / "cache"
+    device = resolve_device(config)
     (f, g), opts, loader = load(config, restore=cachedir / "last.pt")
+    f.to(device)
+    g.to(device)
     iterator = cast_loader_to_iterator(loader, cycle_all=True)
 
+    if 'pair_batch_on' in config.training:
+        flat_target_loaders = flat_dict(loader.train.target)
+        n_train_target_cells = sum(len(item.dataset) for item in flat_target_loaders.values())
+        default_steps_per_epoch = sum(len(item) for item in flat_target_loaders.values())
+    else:
+        n_train_target_cells = len(loader.train.target.dataset)
+        default_steps_per_epoch = len(loader.train.target)
+
+    steps_per_epoch = int(config.training.get("steps_per_epoch", default_steps_per_epoch))
     n_iters = config.training.n_iters
     step = load_item_from_save(cachedir / "last.pt", "step", 0)
 
@@ -99,6 +120,11 @@ def train_cellot(outdir, config):
         keys = None
 
     ticker = trange(step, n_iters, initial=step, total=n_iters)
+    profiler = TrainingProfiler(torch.nn.ModuleList([f, g]), device=device)
+    profiler.start_training()
+    batches_in_epoch = 0
+    if step < n_iters:
+        profiler.start_epoch()
     for step in ticker:
         if 'pair_batch_on' in config.training:
             assert keys is not None
@@ -121,9 +147,9 @@ def train_cellot(outdir, config):
             iterator_test_target = iterator.test.target
             iterator_test_source = iterator.test.source
 
-        target = next(iterator_train_target)
+        target = next(iterator_train_target).to(device)
         for _ in range(config.training.n_inner_iters):
-            source = next(iterator_train_source).requires_grad_(True)
+            source = next(iterator_train_source).to(device).requires_grad_(True)
 
             opts.g.zero_grad()
             gl = compute_loss_g(f, g, source).mean()
@@ -133,12 +159,14 @@ def train_cellot(outdir, config):
             gl.backward()
             opts.g.step()
 
-        source = next(iterator_train_source).requires_grad_(True)
+        source = next(iterator_train_source).to(device).requires_grad_(True)
 
         opts.f.zero_grad()
         fl = compute_loss_f(f, g, source, target).mean()
         fl.backward()
         opts.f.step()
+        profiler.record_batch()
+        batches_in_epoch += 1
         check_loss(gl, fl)
         f.clamp_w()
 
@@ -160,9 +188,28 @@ def train_cellot(outdir, config):
 
             logger.flush()
 
+        if batches_in_epoch >= steps_per_epoch:
+            profiler.end_epoch(num_batches=batches_in_epoch, expected_batches=steps_per_epoch)
+            batches_in_epoch = 0
+            if step + 1 < n_iters:
+                profiler.start_epoch()
+
+    if batches_in_epoch > 0:
+        profiler.end_epoch(num_batches=batches_in_epoch, expected_batches=steps_per_epoch)
+
     torch.save(state_dict(f, g, opts, step=step), cachedir / "last.pt")
 
     logger.flush()
+    profile_summary = profiler.finish_training(steps_per_epoch=steps_per_epoch)
+    write_profile_summary(
+        outdir / "profile_metrics.json",
+        profile_summary,
+        epoch_definition="effective epoch based on target train dataloader passes",
+        n_train_target_cells=n_train_target_cells,
+        n_iters=int(n_iters),
+        device=str(device),
+    )
+    print(TrainingProfiler.format_summary(profile_summary))
 
     return
 

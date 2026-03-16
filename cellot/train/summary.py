@@ -63,8 +63,15 @@ class SingleLogger:
         return
 
     def _write(self):
+        if len(self.store) == 0:
+            return
         df = pd.DataFrame(self.store).set_index('step')
-        df.to_hdf(self.path, self.key, append=True, format='table')
+        try:
+            df.to_hdf(self.path, self.key, append=True, format='table')
+        except ImportError:
+            csv_path = self.path.with_name(f'{self.path.name}.{self.key}.csv')
+            header = not csv_path.exists()
+            df.to_csv(csv_path, mode='a', header=header)
         return
 
     def flush(self, key=None):

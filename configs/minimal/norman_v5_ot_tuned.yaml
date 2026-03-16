@@ -1,0 +1,77 @@
+experiment:
+  name: norman_v5_ot_tuned
+
+data:
+  type: cell
+  path: datasets/scrna-norman/log1p-hvg-top1k.h5ad
+  source: control
+  target: all
+  condition: perturbation
+  condition_keys: [perturbation]
+  token_separator: "_"
+  condition_types:
+    perturbation: tokens
+  group_keys: [perturbation]
+
+dataloader:
+  batch_size: 128
+  shuffle: true
+
+datasplit:
+  name: train_test_eval
+  groupby: perturbation
+  holdout:
+    perturbation: ["CEBPE_RUNX1T1"]
+  test_size: 0.15
+  eval_size: 0.15
+  random_state: 0
+
+model:
+  name: cfm
+  variant: V5_ot_tuned
+  hidden_units: [512, 512]
+  num_steps: 24
+  use_chart_base: true
+  use_soft_tangent: true
+  use_multiscale: true
+  num_charts: 12
+  chart_dim: 48
+  chart_hidden_units: [384, 384]
+  normal_scale: 0.15
+  restoration_scale: 0.08
+  slow_hidden_units: [512, 512]
+  fast_hidden_units: [384, 384]
+  gate_hidden_units: [256, 128]
+  gate_temperature: 2.0
+  gate_floor: 0.05
+
+coupling:
+  name: ot
+  epsilon: 0.02
+  n_iters: 80
+
+optim:
+  optimizer: Adam
+  lr: 0.0002
+  weight_decay: 1.0e-6
+
+scheduler:
+  name: StepLR
+  step_size: 15000
+  gamma: 0.5
+
+training:
+  batch_size: 128
+  n_iters: 50000
+  cache_freq: 1000
+  eval_freq: 500
+  logs_freq: 100
+  grad_clip: 1.0
+  eval_split: eval
+  eval_source_split: eval
+  gate_balance_weight: 0.01
+  fast_gate_target: 0.2
+  gate_entropy_weight: 0.001
+
+evaluation:
+  ood_source_split: test

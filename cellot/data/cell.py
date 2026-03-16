@@ -3,6 +3,7 @@
 import anndata
 import numpy as np
 import pandas as pd
+from pandas.api import types as ptypes
 from scipy import sparse
 from pathlib import Path
 import torch
@@ -56,7 +57,10 @@ def read_single_anndata(config, path=None):
     if path is None:
         path = config.data.path
 
-    data = anndata.read(path)
+    if hasattr(anndata, "read_h5ad"):
+        data = anndata.read_h5ad(path)
+    else:
+        data = anndata.read(path)
 
     if "features" in config.data:
         features = read_list(config.data.features)
@@ -82,7 +86,7 @@ def read_single_anndata(config, path=None):
     data.obs["transport"] = data.obs[config.data.condition].apply(transport_mapper.get)
 
     if config.data["target"] == "all":
-        data.obs["transport"].fillna("target", inplace=True)
+        data.obs["transport"] = data.obs["transport"].fillna("target")
 
     mask = data.obs["transport"].notna()
     assert "subset" not in config.data
@@ -98,6 +102,120 @@ def read_single_anndata(config, path=None):
         data.obs["split"] = split_cell_data(data, **config.datasplit)
 
     return data
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return [value]
+
+
+def build_condition_spec(config, data):
+    condition_keys = _as_list(config.data.get("condition_keys", []))
+    condition_types = dict(config.data.get("condition_types", {}))
+    token_separator = config.data.get("token_separator", "+")
+    spec = []
+
+    for key in condition_keys:
+        series = data.obs[key]
+        declared_type = condition_types.get(key)
+
+        if declared_type == "tokens":
+            vocab = sorted(
+                {
+                    token
+                    for value in series.astype(str).fillna("")
+                    for token in value.split(token_separator)
+                    if token and token.lower() != "nan"
+                }
+            )
+            spec.append(
+                {
+                    "key": key,
+                    "type": "tokens",
+                    "separator": token_separator,
+                    "vocab": vocab,
+                    "dim": len(vocab),
+                }
+            )
+            continue
+
+        if declared_type == "categorical" or not ptypes.is_numeric_dtype(series):
+            categories = sorted(map(str, pd.Series(series).dropna().unique()))
+            spec.append(
+                {
+                    "key": key,
+                    "type": "categorical",
+                    "categories": categories,
+                    "dim": len(categories),
+                }
+            )
+            continue
+
+        numeric = pd.to_numeric(series, errors="coerce")
+        reference = numeric[data.obs["split"] == "train"] if "split" in data.obs else numeric
+        mean = float(reference.mean())
+        std = float(reference.std())
+        if not np.isfinite(std) or std < 1.0e-6:
+            std = 1.0
+        spec.append(
+            {
+                "key": key,
+                "type": "numeric",
+                "mean": mean,
+                "std": std,
+                "dim": 1,
+            }
+        )
+
+    return spec
+
+
+def condition_dim_from_spec(spec):
+    return sum(item["dim"] for item in spec)
+
+
+def encode_conditions(obs, spec, device=None, dtype=torch.float32):
+    if len(spec) == 0:
+        rows = len(obs) if hasattr(obs, "__len__") else 1
+        return torch.zeros((rows, 0), device=device, dtype=dtype)
+
+    frame = obs if isinstance(obs, pd.DataFrame) else pd.DataFrame(obs)
+    encoded = []
+
+    for item in spec:
+        values = frame[item["key"]]
+        if item["type"] == "numeric":
+            numeric = pd.to_numeric(values, errors="coerce").fillna(item["mean"])
+            arr = ((numeric - item["mean"]) / item["std"]).to_numpy(dtype=np.float32)
+            encoded.append(torch.tensor(arr, device=device, dtype=dtype).unsqueeze(-1))
+
+        elif item["type"] == "categorical":
+            mapping = {value: idx for idx, value in enumerate(item["categories"])}
+            arr = torch.zeros((len(values), item["dim"]), device=device, dtype=dtype)
+            for row, value in enumerate(values.astype(str).tolist()):
+                idx = mapping.get(value)
+                if idx is not None:
+                    arr[row, idx] = 1.0
+            encoded.append(arr)
+
+        elif item["type"] == "tokens":
+            mapping = {value: idx for idx, value in enumerate(item["vocab"])}
+            arr = torch.zeros((len(values), item["dim"]), device=device, dtype=dtype)
+            for row, value in enumerate(values.astype(str).fillna("").tolist()):
+                for token in value.split(item["separator"]):
+                    token = token.strip()
+                    idx = mapping.get(token)
+                    if idx is not None:
+                        arr[row, idx] = 1.0
+            encoded.append(arr)
+
+        else:
+            raise ValueError(f"Unknown condition spec type '{item['type']}'")
+
+    return torch.cat(encoded, dim=-1)
 
 
 def load_cell_data(
@@ -170,7 +288,7 @@ def load_cell_data(
 
     # cast to dense and check for nans
     if sparse.issparse(data.X):
-        data.X = data.X.todense()
+        data.X = np.asarray(data.X.todense())
     assert not np.isnan(data.X).any()
 
     dataset_args = dict()
@@ -188,11 +306,14 @@ def load_cell_data(
         pair_batch_on = config.training.get("pair_batch_on", pair_batch_on)
 
     if split_on is None:
-        if config.model.name == "cellot":
+        if config.model.name == "cellot" or config.model.name == "cfm":
             # datasets & dataloaders accessed as loader.train.source
             split_on = ["split", "transport"]
             if pair_batch_on is not None:
-                split_on.append(pair_batch_on)
+                if isinstance(pair_batch_on, list):
+                    split_on.extend(pair_batch_on)
+                else:
+                    split_on.append(pair_batch_on)
 
         elif (config.model.name == "scgen" or config.model.name == "cae"
               or config.model.name == "popalign"):
@@ -210,7 +331,7 @@ def load_cell_data(
     if len(split_on) > 0:
         splits = {
             (key if isinstance(key, str) else ".".join(key)): data[index]
-            for key, index in data.obs[split_on].groupby(split_on).groups.items()
+            for key, index in data.obs[split_on].groupby(split_on, observed=True).groups.items()
         }
 
         dataset = nest_dict(
@@ -223,6 +344,11 @@ def load_cell_data(
 
     else:
         dataset = AnnDataDataset(data.copy(), **dataset_args)
+
+    if config.get("model.name") == "cfm":
+        spec = build_condition_spec(config, data)
+        model_kwargs["condition_dim"] = condition_dim_from_spec(spec)
+        model_kwargs["condition_spec"] = spec
 
     if "loader" in return_as:
         kwargs = dict(config.dataloader)
@@ -256,7 +382,7 @@ def split_cell_data_train_test(
     split = pd.Series(None, index=data.obs.index, dtype=object)
     groups = {None: data.obs.index}
     if groupby is not None:
-        groups = data.obs.groupby(groupby).groups
+        groups = data.obs.groupby(groupby, observed=True).groups
 
     for key, index in groups.items():
         trainobs, testobs = train_test_split(index, random_state=random_state, **kwargs)
@@ -292,7 +418,7 @@ def split_cell_data_train_test_eval(
 
     groups = {None: data.obs.loc[split != "ood"].index}
     if groupby is not None:
-        groups = data.obs.loc[split != "ood"].groupby(groupby).groups
+        groups = data.obs.loc[split != "ood"].groupby(groupby, observed=True).groups
 
     for key, index in groups.items():
         training, evalobs = train_test_split(

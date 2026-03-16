@@ -1,0 +1,67 @@
+experiment:
+  name: norman_v5
+
+data:
+  type: cell
+  path: datasets/scrna-norman/log1p-hvg-top1k.h5ad
+  source: control
+  target: all
+  condition: perturbation
+  condition_keys: [perturbation]
+  token_separator: "_"
+  condition_types:
+    perturbation: tokens
+  group_keys: [perturbation]
+
+dataloader:
+  batch_size: 128
+  shuffle: true
+
+datasplit:
+  name: train_test_eval
+  groupby: perturbation
+  holdout:
+    perturbation: ["CEBPB+SPI1"]
+  test_size: 0.15
+  eval_size: 0.15
+  random_state: 0
+
+model:
+  name: cfm
+  variant: V5
+  hidden_units: [512, 512]
+  num_steps: 16
+  use_chart_base: true
+  use_soft_tangent: true
+  use_multiscale: true
+  num_charts: 8
+  chart_dim: 32
+  chart_hidden_units: [256, 256]
+  normal_scale: 0.2
+  restoration_scale: 0.1
+  slow_hidden_units: [512, 512]
+  fast_hidden_units: [256, 256]
+  gate_hidden_units: [128]
+
+coupling:
+  name: ot
+  epsilon: 0.05
+  n_iters: 40
+
+optim:
+  optimizer: Adam
+  lr: 0.0003
+  weight_decay: 1.0e-6
+
+training:
+  batch_size: 128
+  n_iters: 40000
+  cache_freq: 1000
+  eval_freq: 500
+  logs_freq: 100
+  grad_clip: 1.0
+  eval_split: eval
+  eval_source_split: eval
+
+evaluation:
+  ood_source_split: test
